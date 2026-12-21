@@ -1,0 +1,9 @@
+.env
+vault_run.log
+vault_task.log
+vault_report_*.csv
+vault_errors.csv
+y360_users.csv
+.backup_state/
+__pycache__/
+*.pyc
