@@ -1,0 +1,4 @@
+login;include
+user.one@example.com;true
+user.two@example.com;true
+user.three@example.com;false
