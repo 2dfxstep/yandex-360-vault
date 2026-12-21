@@ -4,7 +4,7 @@ r"""
 y360_mail_vault.py — инкрементальный бэкап почтовых ящиков Яндекс 360 в mbox.
 
 Среда: сервер Windows без Docker; выгрузка на SMB-ресурс (UNC-путь).
-Логика доступа взята из mailsync (репликация в VK) — общий механизм:
+Схема доступа:
   token-exchange сервисного приложения (токен на 1 ч на ящик) ->
   IMAP XOAUTH2 imap.yandex.ru (с обязательным IMAP ID до аутентификации) ->
   инкрементальная докачка по UID -> <BACKUP_DIR>\<email>\<папки>.mbox.
@@ -82,7 +82,7 @@ DEFAULTS = {
     'YANDEX_IMAP_PORT': '993',
     'SOCKET_TIMEOUT': '120',
     # Список ящиков
-    'MAIL_DOMAIN': 'example.com',           # домен для логинов из CSV без @
+    'MAIL_DOMAIN': '',                      # опционально: домен для логинов из CSV без @
     'Y360_ORG_ID': '',                 # если CSV нет — взять список из API 360
     # Глубина первичной заливки и полных ресканов, дней: 90 = только последние
     # 90 дней (быстрый старт), 0 = вся история (медленно). Инкремент от водяного
@@ -661,7 +661,7 @@ def fetch_peek_batch(imap, uids):
 
 def search_uids_gt(imap, last_uid):
     """UID SEARCH UID (last_uid+1):* — только UID больше водяного знака
-    (из mailsync v2_17): инкрементальный проход без перебора всей папки."""
+    инкрементальный проход без перебора всей папки."""
     typ, data = imap.uid("SEARCH", None, "UID", "%d:*" % (last_uid + 1))
     if typ != "OK":
         raise imaplib.IMAP4.error("UID SEARCH: %r" % (data,))
@@ -790,8 +790,8 @@ def save_state(state_root, login, data):
 
 class ErrorsLog:
     """Список-совместимый журнал ошибок: каждая строка сразу на диск (append+flush
-    под локом). Идея из mailsync v2_14: CSV, собранный в памяти и записанный в
-    конце прогона, терялся при прерывании процесса."""
+    под локом). CSV, собранный в памяти и записанный в конце прогона,
+    терялся при прерывании процесса — поэтому append построчно."""
 
     def __init__(self, path=None):
         self.path = path
@@ -828,7 +828,7 @@ class ErrorsLog:
 def backup_folder(conn_box, reconnect, folder_mutf7, out_path, fstate, cfg, log,
                   full=False, dry=False, errlog=None, login='', prog=None,
                   save_cb=None, stop=None):
-    """Копирует одну папку (v1.2 — механика из mailsync v2_17):
+    """Копирует одну папку (v1.2):
     инкрементальный UID-поиск, периодический полный рескан, ретраи батча
     с переподключением, адаптивный размер батча по байтам, failed_uids.
     conn_box — {'imap': conn}; reconnect() переподключает и пишет в conn_box.
@@ -1377,9 +1377,9 @@ def backup_user(login, cfg, tm, out_root, state_root, log, full=False, dry=False
 # --------------------------------------------------------------- списки ----
 
 def save_mailboxes_csv(path, emails, domain):
-    # Список ящиков в формате users_sync (y360_users.csv): заголовок
-    # 'nickname;include', логин без домена (если домен совпадает), иначе
-    # полный email. Дальнейшие прогоны берут список из файла.
+    # Список ящиков в y360_users.csv: заголовок 'nickname;include',
+    # логин без домена (если домен совпадает), иначе полный email.
+    # Дальнейшие прогоны берут список из файла.
     import csv as _csv
     seen, rows = set(), []
     for email in emails:
@@ -1387,7 +1387,7 @@ def save_mailboxes_csv(path, emails, domain):
         if not email or '@' not in email or email in seen:
             continue
         seen.add(email)
-        nick = email.split('@')[0] if email.endswith('@' + domain) else email
+        nick = email.split('@')[0] if domain and email.endswith('@' + domain) else email
         rows.append((nick, 'true'))
     rows.sort()
     with open(path, 'w', encoding='utf-8-sig', newline='') as fh:
@@ -1407,7 +1407,12 @@ def mailboxes_from_csv(path, domain):
         key = key.strip().lower()
         if not key:
             return
-        out[key if '@' in key else '%s@%s' % (key, domain)] = True
+        if '@' in key:
+            out[key] = True
+        elif domain:
+            out['%s@%s' % (key, domain)] = True
+        else:
+            out[key] = True
 
     with open(path, 'r', encoding='utf-8-sig', newline='') as fh:
         sample = fh.read(4096)
@@ -1440,11 +1445,11 @@ def mailboxes_from_csv(path, domain):
     return sorted(out)
 
 
-def mailboxes_from_api(org_id, api_token, save_csv=None, domain='example.com'):
+def mailboxes_from_api(org_id, api_token, save_csv=None, domain=''):
     # API 360: GET directory/v1/org/<id>/users (пагинация page/perPage).
     # Токен: статический с правом directory:read_users (Y360_API_TOKEN);
     # подойдёт и YANDEX_MAIL_TOKEN, если у него есть право на directory.
-    # save_csv — сохранить список в y360_users.csv (формат users_sync):
+    # save_csv — сохранить список в y360_users.csv:
     # скрипт самостоятельный, дальнейшие прогоны идут по файлу.
     _domain = [domain]
     if not org_id:
@@ -1565,7 +1570,7 @@ def main():
     else:
         ufile = args.users_file or os.path.join(script_dir, 'y360_users.csv')
         if os.path.isfile(ufile):
-            mailboxes = mailboxes_from_csv(ufile, cfg.get('MAIL_DOMAIN', 'example.com'))
+            mailboxes = mailboxes_from_csv(ufile, cfg.get('MAIL_DOMAIN', ''))
             log('mailboxes from CSV %s: %d' % (ufile, len(mailboxes)))
         elif cfg.get('Y360_ORG_ID'):
             api_token = (cfg.get('Y360_API_TOKEN') or cfg.get('YANDEX_MAIL_TOKEN')
@@ -1577,7 +1582,7 @@ def main():
                 return 2
             mailboxes = mailboxes_from_api(
                 cfg['Y360_ORG_ID'], api_token, save_csv=ufile,
-                domain=cfg.get('MAIL_DOMAIN', 'example.com'))
+                domain=cfg.get('MAIL_DOMAIN', ''))
             saved_path = saved_n = None
             if len(mailboxes) >= 2 and str(mailboxes[-2]).startswith('__SAVED__'):
                 saved_path = str(mailboxes[-2]).split('__SAVED__', 1)[1]
@@ -1590,7 +1595,7 @@ def main():
                     % (saved_path, saved_n))
         else:
             log('ERROR: mailbox list not found.')
-            log('  - no CSV: %s (copy it from users_sync or pass --users-file)' % ufile)
+            log('  - no CSV: %s (place y360_users.csv next to the script or pass --users-file)' % ufile)
             log('  - or set Y360_ORG_ID + a token in .env (Y360_API_TOKEN with '
                 'directory:read_users or YANDEX_MAIL_TOKEN) — the mailbox list will '
                 'be fetched from the Y360 API and saved to y360_users.csv')
