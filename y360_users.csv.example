@@ -1,4 +1,5 @@
-login;include
-user.one@example.com;true
-user.two@example.com;true
-user.three@example.com;false
+﻿nickname;include;id;status
+user.one@example.com;true;1000000000000001;
+user.two@example.com;true;1000000000000002;
+user.three@example.com;false;1000000000000003;
+departed@example.com;true;1000000000000004;dismissed

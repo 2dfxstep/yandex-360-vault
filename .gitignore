@@ -7,3 +7,5 @@ y360_users.csv
 .backup_state/
 __pycache__/
 *.pyc
+*.mbox
+vault_dry_run_*.log
